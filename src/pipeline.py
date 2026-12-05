@@ -1,10 +1,10 @@
 """
 Przygotowanie zdjec na wejscie modelu MobileNet.
  
-preview_single(path)  - podglad jednego zdjecia: oryginal + wykadrowana twarz na wejscie modelu
+preview_single(path)  - podglad jednego zdjecia: oryginal + detekcja (DEBUG_PREVIEW = True) + wykadrowana twarz na wejscie modelu
 scan_folder(folder)   - przechodzi caly folder i zlicza, na ilu zdjeciach nie wykryto twarzy (z założenia na wszystkich zddjęciach jest twarz)
   
-Detekcja twarzy: YuNet (OpenCV). Gdy zawiedzie przy standardowych ustawieniach, skrypt probuje ponownie z obrotami zdjecia (przechylona glowa) i nizszym progiem pewnosci. W przypadku zdjęcia grupowego pod uwage brana jest twarz o najwiekszej ramce (pierwszy plan).
+Detekcja twarzy: YuNet (OpenCV). Gdy zawiedzie przy standardowych ustawieniach, skrypt probuje ponownie z obrotami zdjecia (przechylona glowa), nizszym progiem pewnosci i mniejszej skali. W przypadku zdjęcia grupowego pod uwage brana jest twarz o najwiekszej ramce (pierwszy plan).
 
 YuNet gubi sie przy zdjeciach na ktorych twarz wypelnia caly kadr. W takim wypadku zdjecie na wejsciu jest gorsze niz orginal.
 Aby temu zapobiec przed detekcja dodawana jest czarna ramka do okola orginalnego zdjecia, a prostowanie zachodzi tylko dla wysokiej pewnosci detekcji i malych katow.
@@ -42,9 +42,10 @@ INPUT_SIZE = 224                    # rozmiar wejscia modelu (224 -> 224x224)
 FACE_MARGIN = 0.2                  # margines wokol twarzy (% rozmiaru twarzy z kazdej strony)
 ALIGN_FACE = True                   # prostowanie przechylonej twarzy (wg linii oczu)
  
-# Strategia detekcji: najpierw wszystkie katy przy pierwszym progu, potem przy kolejnym.
+# Strategia detekcji: najpierw wszystkie skale przy pierwszym kacie i pierwszym progu, potem przy kolejnym kacie, po wszystkich katach kolejny prog.
 SCORE_THRESHOLDS = (0.6, 0.3)       # progi pewnosci detekcji (0-1)
 ROTATION_ANGLES = (0, 30, -30, 60, -60, 90, -90, 180)  # proby obrotu zdjecia (stopnie)
+DETECT_SCALES = (1.0, 0.5, 0.3)     # skale obrazu przy detekcji (1.0 = oryginalny rozmiar)
  
 IMAGE_EXTENSIONS = (".jpg")
 
@@ -54,8 +55,6 @@ PAD_RATIO = 0.4                     # czarna ramka przed detekcja (0.4 = 40% dlu
 CROP_MIN_SCORE = 0.6                # kadruj wg detekcji tylko gdy pewnosc >= tej wartosci, w przeciwnym razie uzyj calego zdjecia
 ALIGN_MIN_SCORE = 0.6               # prostuj tylko, gdy pewnosc detekcji >= tej wartosci
 ALIGN_MAX_ANGLE = 45                # nie prostuj, gdy wyliczony kat przekracza te wartosc (stopnie)
-
-DETECT_SCALES = (1.0, 0.5, 0.3)     # skale obrazu przy detekcji (1.0 = oryginalny rozmiar)
 
 DEBUG_PREVIEW = True                # w preview_single pokaz dodatkowy panel z wykryta ramka i oczami
 # ============================================================
@@ -94,7 +93,7 @@ def get_detector():
 def load_image(path):
 
     img = Image.open(path)
-    img = ImageOps.exif_transpose(img)  # poprawna orientacja zdjec z telefonu
+    img = ImageOps.exif_transpose(img)  # poprawna orientacja zdjec
     return img.convert("RGB")
 
 def pad_image(img, ratio):
@@ -106,7 +105,7 @@ def pad_image(img, ratio):
 
 def _detect_once(img, threshold, scale=1.0):
     """Jedna proba detekcji. Zwraca najwieksza twarz (wiersz YuNet) albo None.
-    Wiersz YuNet: [x, y, w, h, oko_prawe(x,y), oko_lewe(x,y), nos, kaciki ust, pewnosc]"""
+    Wiersz YuNet: [x, y, w, h, oko_prawe(x,y), oko_lewe(x,y), nos(x,y), kaciki ust lewy(x,y) prawy(x,y), pewnosc]"""
 
     bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
     if scale != 1.0:
@@ -148,7 +147,7 @@ def detect_face(img):
  
  
 def align_and_crop(img, face, margin, align=True):
-    """Obraca głowe na podstawie lini oczy, oraz wycina kwadratowy kadr wokol twarzy. 
+    """Obraca głowe na podstawie lini oczy, oraz wycina kwadratowy kadr dookola twarzy. 
     """
     x, y, w, h = face[:4]
     cx, cy = x + w / 2, y + h / 2  # srodek twarzy
@@ -174,7 +173,7 @@ def align_and_crop(img, face, margin, align=True):
  
 def prepare_face(img):
     """Pelny pipeline dla jednego zdjecia PIL.
-    Zwraca (twarz_na_wejscie_modelu | None, opis_detekcji | None)."""
+    Zwraca (twarz_na_wejscie_modelu, opis_detekcji, zdjecie_uzyte_do_detekcji, wiersz YuNet)."""
 
     used, face, note = detect_face(img)
     if face is None or face[14] < CROP_MIN_SCORE:
@@ -191,6 +190,7 @@ def prepare_face(img):
  
 def draw_detection(img, face):
     """Rysuje ramke twarzy i punkty (oczy, nos, usta) na kopii obrazu."""
+
     out = img.copy()
     d = ImageDraw.Draw(out)
     x, y, w, h = face[:4]
@@ -206,7 +206,7 @@ def draw_detection(img, face):
 # ----------------------------- funkcje uzytkowe -----------------------------
  
 def preview_single(path):
-    """Podglad jednego zdjecia: oryginal + twarz przygotowana na wejscie modelu."""
+    """Podglad jednego zdjecia: oryginal + detekcja (DEBUG_PREVIEW = True) + twarz przygotowana na wejscie modelu."""
     
     original = load_image(path)
     face_ready, note, used, face = prepare_face(original)
@@ -259,7 +259,6 @@ def scan_folder(folder):
         return []
  
     standard, fallback, failed, errors = 0, 0, [], []
- 
     for i, name in enumerate(files, 1):
         path = os.path.join(folder, name)
         try:
